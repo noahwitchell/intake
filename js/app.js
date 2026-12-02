@@ -1,8 +1,8 @@
 import { load, save, backupBlob, readBackup } from './store.js';
-import { searchUSDA, usdaDetail, searchBranded, checkKey, byBarcode } from './api.js';
+import { searchUSDA, usdaDetail, searchBranded, checkKey, byBarcode, offInfo, offBetter } from './api.js';
 import { scan } from './scanner.js';
 
-const C = globalThis.Core, I = globalThis.Import;
+const C = globalThis.Core, I = globalThis.Import, K = globalThis.Checkins;
 const $ = (sel, root = document) => root.querySelector(sel);
 const app = $('#app'), sheetEl = $('#sheet'), sheetBody = $('.sheet-body');
 
@@ -97,6 +97,7 @@ function viewToday() {
     <div class="macros">${macro('protein', 'p')}${macro('carbs', 'c')}${macro('fat', 'f')}</div>
     <div class="more-link">Full breakdown ›</div>
   </section>
+  ${checkinCard()}
   ${C.MEALS.map(m => {
     const list = entries.filter(e => e.meal === m.k);
     const mk = C.mealTotals(entries, m.k).kcal || 0;
@@ -113,6 +114,114 @@ function viewToday() {
   }).join('')}
   <div class="spacer"></div>`;
 }
+// ---------- check-ins ----------
+const clock = m => { m = Math.round(m / 15) * 15; const h = Math.floor(m / 60) % 24, mm = m % 60; return `${h % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''} ${h < 12 ? 'am' : 'pm'}`; };
+const g = v => Math.round(v || 0) + ' g';
+let card = null;
+function checkinCard() {
+  card = ui.day === C.dateKey() ? K.pick(S) : null;
+  if (!card) return '';
+  const f = card.foodId && S.foods[card.foodId];
+  let text = '', btns = [];
+  if (card.kind === 'swap') {
+    const e = (S.days[C.dateKey()] || []).find(x => x.id === card.entryId);
+    if (!e || !f) return (card = null, '');
+    const when = C.daysBetween(card.last, C.dateKey());
+    const fib = (card.n.fiber || 0) - (e.n.fiber || 0) >= 4 ? ` and ${g(card.n.fiber)} fiber` : '';
+    text = `You’ve also had <b>${esc(f.name)}</b> as a snack (last had ${when <= 1 ? 'yesterday' : when + ' days ago'}): ${g(card.n.protein)} protein${fib} for ${commas(card.n.kcal)} calories. The ${esc(e.name)} you just logged has ${g(e.n.protein)} protein for ${commas(e.n.kcal)}.`;
+    btns = [['swap', 'Swap it', 'primary'], ['keep', 'Keep it']];
+  } else if (card.kind === 'usual') {
+    if (!f) return (card = null, '');
+    text = `You often have <b>${esc(f.name)}</b> around ${clock(card.at)} (${card.days} days in the last 3 weeks). It’s been ${card.hoursSince} hours since you last logged anything.`;
+    btns = [['log', 'Log it', 'primary'], ['later', 'Not now']];
+  } else if (card.kind === 'gaps') {
+    text = `${card.days === card.of ? `On each of the last ${card.of} days` : `On ${card.days} of the last ${card.of} days`} you logged, there were about ${card.hours} hours between ${card.between ? `${card.between[0]} and ${card.between[1]}` : 'meals'}. Is that when you ate, or when you got round to logging it?`;
+    btns = [['ate', 'When I ate'], ['loglater', 'I log later']];
+  } else if (card.kind === 'product') {
+    if (!f) return (card = null, '');
+    text = `<b>${esc(f.name)}</b> is a regular (${card.days} days this month). Open Food Facts gives it a nutrition grade of ${card.grade.toUpperCase()}. Want to see similar products that grade better?`;
+    btns = [['options', 'Show options', 'primary'], ['later', 'Not now']];
+  }
+  return `<section class="card checkin">
+    <div class="ck-h">Check-in</div>
+    <p class="ck-t">${text}</p>
+    <div class="ck-btns">${btns.map(([a, l, c]) => `<button class="btn${c ? ' ' + c : ''}" data-ck="${a}">${l}</button>`).join('')}
+      <button class="ck-off" data-ck="mute">Not for me</button></div>
+  </section>`;
+}
+function checkinAnswer(a) {
+  const c = card;
+  if (!c) return;
+  const ck = S.checkins, today = C.dateKey();
+  const until = n => C.addDays(today, n);
+  ck.answered = today;
+  let msg = '';
+  if (a === 'mute') { ck.muted[c.kind] = true; msg = 'Turned off. Turn it back on in Settings › Check-ins.'; }
+  else if (c.kind === 'swap' && a === 'swap') {
+    const list = S.days[today] || [], i = list.findIndex(x => x.id === c.entryId), f = S.foods[c.foodId];
+    if (i >= 0 && f) {
+      const old = list[i];
+      list[i] = { ...C.makeEntry(f, c.qty, c.pi, old.meal), at: old.at };
+      S.foods[f.id] = { ...f, uses: (f.uses || 0) + 1, last: new Date().toISOString() };
+      commit(); render();
+      return toast(`Swapped for ${f.name}`, () => { const j = list.findIndex(x => x.id === list[i].id); if (j >= 0) list[j] = old; ck.answered = ''; commit(); render(); });
+    }
+  } else if (c.kind === 'swap') { ck.snooze[`pair:${(S.days[today] || []).find(x => x.id === c.entryId)?.foodId}>${c.foodId}`] = until(30); }
+  else if (c.kind === 'usual' && a === 'log') {
+    const f = S.foods[c.foodId], pi = f.lastPortion != null && f.portions[f.lastPortion] ? f.lastPortion : 0, qty = f.lastQty || 1;
+    const e = C.makeEntry(f, qty, pi, 'snacks');
+    (S.days[today] ||= []).push(e);
+    S.foods[f.id] = { ...f, uses: (f.uses || 0) + 1, last: new Date().toISOString() };
+    commit(); render();
+    return toast(`Added ${f.name}`, () => { S.days[today] = S.days[today].filter(x => x.id !== e.id); ck.answered = ''; commit(); render(); });
+  } else if (c.kind === 'gaps') {
+    ck.snooze.gaps = until(60);
+    if (a === 'loglater') { S.settings.logLater = true; msg = 'Got it. Adding food now has an “Eaten at” time.'; }
+    else msg = 'Noted.';
+  } else if (c.kind === 'product') {
+    ck.snooze[c.key] = until(30);
+    if (a === 'options') { commit(); render(); return openBetter(S.foods[c.foodId]); }
+  }
+  commit(); render();
+  if (msg) toast(msg);
+}
+
+// Similar products that Open Food Facts grades better.
+async function openBetter(food) {
+  if (!food || !food.offInfo) return;
+  openSheet(`${sheetHead('Better versions', null)}<p class="sub">Like ${esc(food.name)} (grade ${food.offInfo.grade.toUpperCase()})</p><p class="res-note center">Looking on Open Food Facts…</p>`);
+  let list;
+  try { list = await offBetter(food.offInfo); }
+  catch (e) { if (!sheetEl.classList.contains('open')) return; return openSheet(`${sheetHead('Better versions', null)}<p class="res-note">${esc(e.message)}</p>`); }
+  if (!sheetEl.classList.contains('open')) return;
+  search.results.clear(); search.meal = defaultMeal();
+  const seen = new Set();
+  const rows = list.filter(x => { const k = C.normText(x.food.brand + ' ' + x.food.name); return !seen.has(k) && seen.add(k); })
+    .map(x => ({ ...x, cmp: K.compare(food.n, x.food.n) })).filter(x => x.cmp.better.length)
+    .sort((a, b) => a.grade.localeCompare(b.grade) || b.cmp.better.length - a.cmp.better.length).slice(0, 5);
+  openSheet(`${sheetHead('Better versions', null)}
+    <p class="sub">Like ${esc(food.name)} (grade ${food.offInfo.grade.toUpperCase()}). Compared per 100 g.</p>
+    ${rows.length ? `<ul class="list better">${rows.map(x => { search.results.set(x.food.id, x.food); return `<li><button class="food" data-food="${esc(x.food.id)}">
+      <span class="e-name">${esc(x.food.name)}<small>${esc([x.food.brand, x.cmp.better.join(', ') + (x.cmp.worse.length ? ', but ' + x.cmp.worse.join(', ') : '')].filter(Boolean).join(' · '))}</small></span>
+      <span class="grade g-${esc(x.grade)}">${esc(x.grade.toUpperCase())}</span></button></li>`; }).join('')}</ul>
+    <p class="note">Tap one to see it or log it. Prices aren’t in the database, so check those at the store.</p>` : '<p class="res-note">Nothing in Open Food Facts clearly beats it in that category yet.</p>'}`);
+}
+
+// Look up grades for foods you have often (barcode only), a couple at a time, so the product card has something to go on.
+let infoBusy = false;
+async function refreshOffInfo() {
+  if (infoBusy || S.checkins.muted.product || navigator.onLine === false) return;
+  infoBusy = true;
+  try {
+    const stale = K.regulars(S, C.dateKey()).filter(r => { const i = S.foods[r.id].offInfo; return !i || Date.now() - i.t > 60 * 864e5; }).slice(0, 2);
+    for (const r of stale) {
+      const info = await offInfo(S.foods[r.id].barcode);
+      if (S.foods[r.id]) S.foods[r.id] = { ...S.foods[r.id], offInfo: info };
+    }
+    if (stale.length) { commit(); if (ui.tab === 'today' && !sheetEl.classList.contains('open')) render(); }
+  } catch { /* try again next time */ } finally { infoBusy = false; }
+}
+
 const portionText = e => (e.portion === 'g' || e.portion === 'oz' ? `${qtyText(e.qty)} ${e.portion}` : e.qty === 1 ? e.portion : `${qtyText(e.qty)} × ${e.portion}`) + (e.brand ? ` · ${e.brand}` : '');
 
 function viewWeight() {
@@ -171,6 +280,7 @@ function chart(tr) {
   </svg>`;
 }
 
+const toggleRow = (label, key, on) => `<button class="row tog" data-tog="${key}" aria-pressed="${on}"><span>${esc(label)}</span><i class="switch${on ? ' on' : ''}"></i></button>`;
 function viewSettings() {
   const s = S.settings;
   const nFoods = Object.keys(S.foods).length, nDays = Object.keys(S.days).filter(k => S.days[k].length).length;
@@ -184,6 +294,13 @@ function viewSettings() {
     ${goal('carbs', 'Carbs (g)', 'none')}
     ${goal('fat', 'Fat (g)', 'none')}
     <p class="note">Leave a macro blank and its bar shows its share of your calories instead.</p>
+  </section>
+  <section class="card form">
+    <h2>Check-ins</h2>
+    <p class="note">Now and then Intake shows one small card on today’s page about patterns in your own log. Turn off any kind you don’t want.</p>
+    ${K.KINDS.map(k => toggleRow(k.label, 'kind:' + k.k, !S.checkins.muted[k.k])).join('')}
+    ${toggleRow('“Eaten at” time when adding food', 'logLater', !!s.logLater)}
+    <p class="note">Turn the time on if you often log after eating, so check-ins go by when you ate.</p>
   </section>
   <section class="card form">
     <h2>Weight unit</h2>
@@ -343,7 +460,7 @@ function copyMeal() {
   const r = lastMeal(search.meal);
   if (!r) return;
   const now = new Date().toISOString();
-  const added = r.list.map(e => ({ ...e, id: C.uid() }));
+  const added = r.list.map(e => { const c = { ...e, id: C.uid() }; delete c.at; return c; });
   (S.days[ui.day] ||= []).push(...added);
   for (const e of added) if (S.foods[e.foodId]) S.foods[e.foodId] = { ...S.foods[e.foodId], uses: (S.foods[e.foodId].uses || 0) + 1, last: now };
   commit(); closeSheet(); ui.tab = 'today'; render();
@@ -374,9 +491,11 @@ async function openFood(f, { meal, back = 'add', note = '' } = {}) {
     </div>
     <div id="preview"></div>
     ${forRecipe ? '' : `<div class="seg meals">${C.MEALS.map(m => `<button class="${m.k === meal ? 'on' : ''}" data-meal="${m.k}">${m.label}</button>`).join('')}</div>`}
+    ${!forRecipe && S.settings.logLater ? atRow(defaultAt(meal)) : ''}
     <button class="btn primary wide" id="add-go">${forRecipe ? 'Add to recipe' : `Add to ${esc(ui.day === C.dateKey() ? 'today' : dayLabel(ui.day))}`}</button>
     ${food.src === 'custom' ? '<button class="btn wide ghost" id="edit-food">Edit this food</button>' : ''}
-    ${food.src === 'recipe' && !forRecipe ? '<button class="btn wide ghost" id="edit-recipe">Edit recipe</button>' : ''}`;
+    ${food.src === 'recipe' && !forRecipe ? '<button class="btn wide ghost" id="edit-recipe">Edit recipe</button>' : ''}
+    ${(food.src === 'usda' || food.src === 'off') && S.foods[food.id] ? '<button class="btn wide ghost" id="rename-food">Rename</button>' : ''}`;
   const mount = body => {
     const qEl = $('#qty', body), pEl = $('#portion', body);
     const upd = () => {
@@ -396,7 +515,10 @@ async function openFood(f, { meal, back = 'add', note = '' } = {}) {
       if (forRecipe) return addIngredient(food, qty, pi);
       const saved = { ...food, uses: (food.uses || 0) + 1, last: new Date().toISOString(), lastQty: qty, lastPortion: pi };
       S.foods[food.id] = saved;
-      (S.days[ui.day] ||= []).push(C.makeEntry(saved, qty, pi, meal));
+      const entry = C.makeEntry(saved, qty, pi, meal);
+      const atEl = $('#at', body);
+      if (atEl && atEl.value) entry.at = atISO(ui.day, atEl.value);
+      (S.days[ui.day] ||= []).push(entry);
       commit(); closeSheet(); ui.tab = 'today'; render();
       toast(`Added ${food.name}`);
     });
@@ -404,6 +526,8 @@ async function openFood(f, { meal, back = 'add', note = '' } = {}) {
     if (ed) ed.addEventListener('click', () => openCustom({ food, meal }));
     const er = $('#edit-recipe', body);
     if (er) er.addEventListener('click', () => editRecipe(food));
+    const rn = $('#rename-food', body);
+    if (rn) rn.addEventListener('click', () => openRename(food, { meal, back }));
     upd();
   };
   openSheet(draw(), mount);
@@ -412,7 +536,7 @@ async function openFood(f, { meal, back = 'add', note = '' } = {}) {
     try {
       const d = await usdaDetail(S, food.fdcId);
       if (d && C.usable(d) && $('#portion')) {
-        food = { ...food, ...d, full: true, n: Object.keys(d.n).length >= Object.keys(food.n).length ? d.n : food.n };
+        food = { ...food, ...d, name: food.name, brand: food.brand || d.brand, full: true, n: Object.keys(d.n).length >= Object.keys(food.n).length ? d.n : food.n };
         if (S.foods[food.id]) { S.foods[food.id] = { ...S.foods[food.id], portions: food.portions, full: true }; commit(); }
         const keepQty = $('#qty').value;
         pi = 0; qty = C.num(keepQty) || 1;
@@ -423,6 +547,37 @@ async function openFood(f, { meal, back = 'add', note = '' } = {}) {
     } catch { /* keep the per-100 g portions */ }
   }
 }
+
+// Scanned and database names are often long ("Nacho cheese flavored tortilla chips"); call it what you'd search for.
+function openRename(food, opts) {
+  const orig = food.alias || food.name;
+  openSheet(`${sheetHead('Rename', null)}
+    <input class="field" id="rn" value="${esc(food.name)}" autocomplete="off" enterkeyhint="done">
+    <p class="note">Your name shows in search and in your log from now on. ${food.alias ? `The database name (“${esc(orig)}”) still finds it too.` : 'The original name still finds it too.'}</p>
+    <button class="btn primary wide" id="rn-go">Save</button>
+    <button class="btn wide ghost" id="rn-back">Cancel</button>`, body => {
+    const el = $('#rn', body);
+    setTimeout(() => { el.focus(); el.select(); }, 250);
+    const done = () => openFood(S.foods[food.id] || food, opts);
+    $('#rn-back', body).addEventListener('click', done);
+    const go = () => {
+      const name = el.value.replace(/\s+/g, ' ').trim();
+      if (name && S.foods[food.id] && name !== S.foods[food.id].name) {
+        S.foods[food.id] = { ...S.foods[food.id], name, alias: orig };
+        commit();
+      }
+      done();
+    };
+    $('#rn-go', body).addEventListener('click', go);
+    el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  });
+}
+
+// "Eaten at" (only when the setting is on): a time on the entry's own day.
+const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const atRow = v => `<label class="row at-row"><span>Eaten at</span><input class="field" type="time" id="at" value="${v}"></label>`;
+const defaultAt = meal => ui.day === C.dateKey() ? hhmm(new Date()) : ({ breakfast: '08:00', lunch: '12:30', dinner: '18:30', snacks: '15:00' })[meal];
+function atISO(day, v) { const [h, m] = v.split(':').map(Number); const d = C.parseKey(day); d.setHours(h, m || 0, 0, 0); return d.toISOString(); }
 
 function preview(n) {
   const row = k => `<div class="pv ${k}"><b>${amt(n[k], N[k].unit)}</b><span>${k === 'kcal' ? 'kcal' : N[k].label}</span></div>`;
@@ -447,6 +602,7 @@ function openEntry(id) {
     </div>
     <div id="preview"></div>
     <div class="seg meals">${C.MEALS.map(m => `<button class="${m.k === meal ? 'on' : ''}" data-meal="${m.k}">${m.label}</button>`).join('')}</div>
+    ${S.settings.logLater || e.at ? atRow(e.at ? hhmm(new Date(e.at)) : '') : ''}
     <button class="btn primary wide" id="save">Save</button>
     <div class="btns">
       <button class="btn" id="again">Log again</button>
@@ -463,11 +619,16 @@ function openEntry(id) {
     });
     $('#save', body).addEventListener('click', () => {
       const i = list.findIndex(x => x.id === id);
-      if (i >= 0 && qty > 0) { list[i] = { ...cur(), meal }; commit(); }
+      if (i >= 0 && qty > 0) {
+        const next = { ...cur(), meal };
+        const atEl = $('#at', body);
+        if (atEl) { if (atEl.value) next.at = atISO(ui.day, atEl.value); else delete next.at; }
+        list[i] = next; commit();
+      }
       closeSheet(); render();
     });
     $('#again', body).addEventListener('click', () => {
-      list.push({ ...cur(), id: C.uid(), meal });
+      { const c = { ...cur(), id: C.uid(), meal }; delete c.at; list.push(c); }
       commit(); closeSheet(); render(); toast(`Logged ${e.name} again`);
     });
     holdActions['remove-entry'] = () => {
@@ -891,6 +1052,15 @@ document.addEventListener('click', e => {
   if (a === 'close') return closeSheet();
   if (a === 'undo') { const f = undoFn; undoFn = null; $('#toast').classList.remove('show'); if (f) f(); return; }
   if (a === 'copy-meal') return copyMeal();
+  const ckb = t.closest('[data-ck]');
+  if (ckb) return checkinAnswer(ckb.dataset.ck);
+  const tog = t.closest('[data-tog]');
+  if (tog) {
+    const k = tog.dataset.tog;
+    if (k === 'logLater') S.settings.logLater = !S.settings.logLater;
+    else { const kind = k.slice(5); if (S.checkins.muted[kind]) delete S.checkins.muted[kind]; else S.checkins.muted[kind] = true; }
+    commit(); const y = $('#screen').scrollTop; render(); $('#screen').scrollTop = y; return;
+  }
   const del = t.closest('.sw-del');
   if (del) return swipeRemove(del.closest('[data-swipe]'));
   if (a === 'day-prev') { ui.day = C.addDays(ui.day, -1); return render(); }
@@ -1059,8 +1229,11 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   const t = C.dateKey();
   if (t !== lastToday) { if (ui.day === lastToday) ui.day = t; lastToday = t; render(); }
+  else if (ui.tab === 'today' && !sheetEl.classList.contains('open')) render(); // time-of-day check-ins
+  refreshOffInfo();
 });
 
 render();
+setTimeout(refreshOffInfo, 1500);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

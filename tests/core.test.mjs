@@ -162,3 +162,21 @@ test('search hits: plain everyday form beats variants', () => {
   assert.equal(top('baking soda', ['Leavening agents, baking soda', 'Whiskey and soda']), 'Leavening agents, baking soda');
   assert.equal(I.parseIngredient('pinch of salt').tiny, true);
 });
+
+test('my foods search: plurals, punctuation, word starts, typos, renames', () => {
+  const s = C.emptyState();
+  const add = (id, name, brand = '', extra = {}) => { s.foods[id] = { id, name, brand, barcode: '', n: { kcal: 100 }, portions: [{ label: 'g', mult: .01 }], ...extra }; };
+  add('a', 'Nacho Cheese Flavored Tortilla Chip', 'Doritos', { uses: 2 });
+  add('b', 'Mandarin Oranges', "Trader Joe's");
+  add('c', 'Shelled Edamame', '', { alias: 'Edamame, frozen', name: 'Edamame snack' });
+  add('d', 'Chipotle Sauce', '', { uses: 9 });
+  const names = q => C.searchMine(s, q).map(f => f.id);
+  assert.deepEqual(names('chips'), ['a', 'd']);
+  assert.equal(names('chips')[0], 'a');               // exact (plural) word beats "chipotle"
+  assert.deepEqual(names('trader joes'), ['b']);
+  assert.deepEqual(names('dor'), ['a']);
+  assert.deepEqual(names('dorrito'), ['a']);
+  assert.deepEqual(names('mandarine orange'), ['b']);
+  assert.deepEqual(names('frozen'), ['c']);           // original name still finds a renamed food
+  assert.deepEqual(names('xyz'), []);
+});

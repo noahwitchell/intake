@@ -43,8 +43,9 @@
       foods: {},   // id -> food
       days: {},    // 'YYYY-MM-DD' -> [entry]
       weights: [], // { id, date, kg }
-      settings: { kcal: 2000, protein: null, carbs: null, fat: null, wUnit: 'lb', usdaKey: '' },
+      settings: { kcal: 2000, protein: null, carbs: null, fat: null, wUnit: 'lb', usdaKey: '', logLater: false },
       draft: null, // recipe being built, kept so leaving the app doesn't lose it
+      checkins: { muted: {}, snooze: {}, answered: '' }, // check-in cards: kinds turned off, keys put off until a date, day one was answered
     };
   }
 
@@ -58,7 +59,10 @@
       weights: Array.isArray(s.weights) ? s.weights.filter(w => w && w.date && num(w.kg) != null) : [],
       settings: { ...e.settings, ...(s.settings || {}) },
       draft: s.draft && typeof s.draft === 'object' && Array.isArray(s.draft.items) ? s.draft : null, // unsaved recipe
+      checkins: { ...e.checkins, ...(s.checkins && typeof s.checkins === 'object' ? s.checkins : {}) },
     };
+    out.checkins.muted = { ...(out.checkins.muted || {}) };
+    out.checkins.snooze = { ...(out.checkins.snooze || {}) };
     for (const k of Object.keys(out.days)) if (!Array.isArray(out.days[k])) delete out.days[k];
     out.weights.sort((a, b) => a.date.localeCompare(b.date));
     return out;
@@ -262,13 +266,67 @@
   function recentFoods(s, limit = 30) {
     return Object.values(s.foods).filter(usable).sort((a, b) => (b.last || '').localeCompare(a.last || '') || (b.uses || 0) - (a.uses || 0)).slice(0, limit);
   }
+  // Forgiving search over your own foods: ignores case, accents and punctuation ("trader joes"),
+  // plurals ("chips" = "chip"), matches word starts ("dor" = Doritos) and allows a small typo.
+  const normText = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  function stem(w) {
+    if (w.length > 4 && w.endsWith('ies')) return w.slice(0, -3) + 'y';
+    if (w.length > 4 && /(ches|shes|sses|xes|oes)$/.test(w)) return w.slice(0, -2);
+    if (w.length > 3 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) return w.slice(0, -1);
+    return w;
+  }
+  const words = s => normText(s).split(' ').filter(Boolean).map(stem);
+  // Edit distance with swaps, giving up once it passes max.
+  function near(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return false;
+    const d = [];
+    for (let i = 0; i <= a.length; i++) { d[i] = [i]; }
+    for (let j = 0; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      let rowMin = Infinity;
+      for (let j = 1; j <= b.length; j++) {
+        const c = a[i - 1] === b[j - 1] ? 0 : 1;
+        let v = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, d[i - 2][j - 2] + 1);
+        d[i][j] = v; if (v < rowMin) rowMin = v;
+      }
+      if (rowMin > max) return false;
+    }
+    return d[a.length][b.length] <= max;
+  }
+  // How well one typed word fits one word of the food: 4 exact, 2.5 start of word, 1.5 near miss, 0 none.
+  function wordFit(q, w) {
+    if (q === w) return 4;
+    if (w.startsWith(q)) return 2.5;
+    if (q.length < 4) return 0;
+    const max = q.length >= 8 ? 2 : 1;
+    if (near(q, w, max)) return 1.5;
+    if (w.length > q.length && (near(q, w.slice(0, q.length), max) || near(q, w.slice(0, q.length + 1), max))) return 1.5;
+    return 0;
+  }
+  function matchScore(f, qw, digits) {
+    const name = words(f.name), rest = words(`${f.brand || ''} ${f.alias || ''}`);
+    let score = 0;
+    for (const q of qw) {
+      let best = 0;
+      name.forEach((w, i) => { const v = wordFit(q, w); if (v) best = Math.max(best, v + (i === 0 ? 0.5 : 0)); });
+      for (const w of rest) best = Math.max(best, wordFit(q, w));
+      if (!best && digits && /^\d{4,}$/.test(q) && normBarcode(f.barcode).includes(q.replace(/^0+/, ''))) best = 4;
+      if (!best) return 0;
+      score += best;
+    }
+    return score;
+  }
   function searchMine(s, q) {
-    const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return recentFoods(s);
-    return Object.values(s.foods).filter(f => {
-      const hay = `${f.name} ${f.brand} ${f.barcode}`.toLowerCase();
-      return words.every(w => hay.includes(w));
-    }).sort((a, b) => (b.uses || 0) - (a.uses || 0)).slice(0, 30);
+    const qw = words(q);
+    if (!qw.length) return recentFoods(s);
+    return Object.values(s.foods)
+      .map(f => ({ f, sc: matchScore(f, qw, true) }))
+      .filter(x => x.sc > 0)
+      .map(x => ({ ...x, sc: x.sc + Math.min(1.5, Math.log2(1 + (x.f.uses || 0)) * 0.6) }))
+      .sort((a, b) => b.sc - a.sc || (b.f.last || '').localeCompare(a.f.last || ''))
+      .slice(0, 30).map(x => x.f);
   }
   const findBarcode = (s, code) => {
     const c = normBarcode(code);
@@ -304,7 +362,7 @@
     cleanN, scaleN, sumN, fixCase,
     fromUSDA, fromOFF, customFood, usable, recipeFood, recipeTotal,
     makeEntry, reweigh, dayTotals, mealTotals,
-    recentFoods, searchMine, findBarcode, normBarcode,
+    recentFoods, searchMine, findBarcode, normBarcode, normText,
     toKg, fromKg, trend,
   };
 })();

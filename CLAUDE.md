@@ -20,6 +20,15 @@
   paste, or via the signed Share-menu shortcut (shortcut/Copy-to-Intake.shortcut, rebuilt by tools/build_shortcut.py),
   which copies {"intake":1,title,ld,selection,text}. Matching ranks USDA hits with Import.rankFoods (first hit is
   often a variant: egg white, ghee).
+- My-foods search (Core.searchMine) forgives case, punctuation, plurals, word starts and one typo; scanned/USDA foods
+  can be renamed (old name kept in food.alias, still searchable).
+- Check-ins (js/checkins.js, classic script, globalThis.Checkins, tested): one card on today's page, at most one
+  answered a day. Kinds: swap (a snack you already eat with clearly more protein/fiber), usual (your regular snack
+  around its time after 2.5 h without food), gaps (6 h+ between sittings), product (a regular barcoded food Open Food
+  Facts grades D/E; options come from search.openfoodfacts.org, which allows browsers; world.openfoodfacts.org search 503s).
+  Timing = entry.at (optional "Eaten at", shown when settings.logLater) else the log time in the entry id.
+  State S.checkins = { muted, snooze, answered }. Food.offInfo caches grade + category. No prices exist in either database.
+  Noah wanted suggestions here (unlike Ritualist's neutral check-ins), but each kind has a Not for me / Settings switch.
 - Barcodes (js/scanner.js): native BarcodeDetector if present, else vendored barcode-detector 3.2.3 +
   zxing-wasm 3.1.6 reader in vendor/ (wasm served locally, never from a CDN).
 - Removing data: swipe a row left (Remove button, or a long swipe) with a 5 s Undo toast; hold to confirm inside sheets.

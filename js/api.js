@@ -85,3 +85,31 @@ export async function byBarcode(s, code, signal) {
   if (errs.length === 2) throw errs[0];
   return null;
 }
+
+// --- better versions of a product (check-ins). Only the barcode and its category leave the phone. ---
+// Category and nutrition grade for one barcode.
+export async function offInfo(code, signal) {
+  const d = await getJSON(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=categories_tags,compared_to_category,nutriscore_grade`, signal);
+  const p = d && d.status === 1 && d.product || {};
+  const cats = Array.isArray(p.categories_tags) ? p.categories_tags : [];
+  return { grade: /^[a-e]$/.test(p.nutriscore_grade || '') ? p.nutriscore_grade : '', cat: p.compared_to_category || cats[cats.length - 1] || '', cats: cats.slice(-4), t: Date.now() };
+}
+
+// Popular US products in the same category that grade better, with full nutrition.
+// Uses Open Food Facts' newer search service (the old one turns browsers away when busy).
+export async function offBetter(info, signal) {
+  const grades = 'abcde'.slice(0, 'abcde'.indexOf(info.grade)).split('');
+  if (!grades.length) return [];
+  const cats = [info.cat, ...[...(info.cats || [])].reverse()].filter((c, i, a) => c && a.indexOf(c) === i);
+  let hits = [];
+  for (const cat of cats.slice(0, 3)) {
+    const q = `categories:"${cat}" AND countries:"en:united-states" AND nutrition_grades:(${grades.join(' OR ')})`;
+    const d = await getJSON(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&fields=code,nutrition_grades&page_size=8&sort_by=-unique_scans_n`, signal);
+    hits = (d && d.hits || []).filter(h => h.code);
+    if (hits.length >= 3) break;
+  }
+  const full = await Promise.all(hits.slice(0, 6).map(h =>
+    getJSON(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(h.code)}.json?fields=${OFF_FIELDS}`, signal)
+      .then(d => (d && d.status === 1 ? { food: C.fromOFF({ code: h.code, ...d.product }), grade: h.nutrition_grades } : null), () => null)));
+  return full.filter(x => x && C.usable(x.food));
+}
