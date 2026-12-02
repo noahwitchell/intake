@@ -204,3 +204,13 @@ summary { color: var(--ink2); font-size: 15px; cursor: pointer; padding: 6px 0; 
 .e-name small.warn, .res-note .warn { color: var(--accent); }
 .r-add { padding-left: 0; }
 textarea.field.area { min-height: 170px; padding: 12px 14px; line-height: 1.4; resize: vertical; font-size: 15px; display: block; }
+
+/* swipe to remove */
+.sw { position: relative; overflow: hidden; }
+.sw > .entry, .sw > .wrow { position: relative; z-index: 1; background: var(--card); touch-action: pan-y; }
+.sw-del { visibility: hidden; position: absolute; top: 0; right: 0; bottom: 0; width: 88px; background: var(--danger); color: #1a0d0b; font-weight: 700; font-size: 15px; text-align: center; }
+#toast.has-undo { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 16px; }
+#toast .undo { color: var(--accent); font-weight: 700; padding: 8px 12px; border-radius: 9px; }
+.sw.swiping .sw-del { visibility: visible; }
+#toast.has-undo { white-space: nowrap; width: max-content; }
+#toast .t-msg { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

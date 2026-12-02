@@ -40,11 +40,15 @@ const foodSub = f => f.src === 'recipe' ? `Recipe · makes ${C.round(f.servings,
 const lookupMsg = e => (e.name === 'AbortError' ? null : e.code === 'limit' ? (S.settings.usdaKey ? 'USDA hourly limit reached. Try again in a little while.' : 'USDA’s shared key is used up. Add your own free key in Settings.') : e.code === 'key' ? 'USDA key not accepted. Check it in Settings.' : e.message);
 
 let toastT = 0;
-function toast(msg) {
+let undoFn = null;
+function toast(msg, undo) {
   let t = $('#toast');
   if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
-  t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600);
+  undoFn = undo || null;
+  t.innerHTML = `<span class="t-msg">${esc(msg)}</span>` + (undo ? '<button class="undo" data-act="undo">Undo</button>' : '');
+  t.classList.toggle('has-undo', !!undo);
+  t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => { t.classList.remove('show'); undoFn = null; }, undo ? 5000 : 2600);
 }
 
 // ---------- main screens ----------
@@ -99,10 +103,10 @@ function viewToday() {
     return `<section class="card meal">
       <div class="meal-h"><h2>${m.label}</h2><span class="meal-k">${list.length ? commas(mk) : ''}</span></div>
       <ul class="entries">${list.map(e => `
-        <li><button class="entry" data-entry="${e.id}">
+        <li class="sw" data-swipe="entry:${e.id}"><button class="entry" data-entry="${e.id}">
           <span class="e-name">${esc(e.name)}<small>${esc(portionText(e))}</small></span>
           <span class="e-k">${commas(e.n.kcal || 0)}</span>
-        </button></li>`).join('')}
+        </button><button class="sw-del" tabindex="-1">Remove</button></li>`).join('')}
       </ul>
       <button class="add-row" data-add="${m.k}"><span class="plus">+</span> Add food</button>
     </section>`;
@@ -138,7 +142,7 @@ function viewWeight() {
     <button class="btn primary wide" data-act="weigh">Log weight</button>
   </section>
   ${W.length ? `<section class="card"><ul class="wlist">${[...W].reverse().slice(0, 60).map(w =>
-    `<li><button class="wrow" data-weight="${w.id}"><span>${esc(dayLabel(w.date) === 'Today' || dayLabel(w.date) === 'Yesterday' ? dayLabel(w.date) : C.parseKey(w.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(w.date.slice(0, 4) === C.dateKey().slice(0, 4) ? {} : { year: 'numeric' }) }))}</span><b>${wFmt(w.kg)} ${u}</b></button></li>`).join('')}</ul></section>` : ''}
+    `<li class="sw" data-swipe="weight:${w.id}"><button class="wrow" data-weight="${w.id}"><span>${esc(dayLabel(w.date) === 'Today' || dayLabel(w.date) === 'Yesterday' ? dayLabel(w.date) : C.parseKey(w.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(w.date.slice(0, 4) === C.dateKey().slice(0, 4) ? {} : { year: 'numeric' }) }))}</span><b>${wFmt(w.kg)} ${u}</b></button><button class="sw-del" tabindex="-1">Remove</button></li>`).join('')}</ul></section>` : ''}
   <div class="spacer"></div>`;
 }
 
@@ -301,6 +305,11 @@ function paintResults() {
   const q = search.q.trim();
   const section = (title, list, state) => `<h3 class="res-h">${title}</h3>${state ? `<p class="res-note">${esc(state)}</p>` : ''}${list && list.length ? `<ul class="list">${list.map(resultRow).join('')}</ul>` : ''}`;
   let html = '';
+  const rep = !q && !pick ? lastMeal(search.meal) : null;
+  if (rep) html += `<h3 class="res-h">Repeat</h3><ul class="list"><li><button class="food" data-act="copy-meal">
+    <span class="e-name">Same as ${esc(rep.label)}<small>${esc(rep.list.map(e => e.name).join(', '))}</small></span>
+    <span class="e-k">${commas(C.dayTotals(rep.list).kcal || 0)}<small>${rep.list.length} item${rep.list.length === 1 ? '' : 's'}</small></span>
+  </button></li></ul>`;
   if (!q) html += mine.length ? section('Recent', mine) : `<p class="res-note">Search for a food, or scan a barcode. Anything you log is saved here for next time.${S.settings.usdaKey ? '' : ' Online search needs your free USDA key (Settings).'}</p>`;
   else {
     if (mine.length) html += section('My foods', mine);
@@ -316,6 +325,34 @@ function paintResults() {
     if (/Settings/.test(search.usdaErr + search.offErr)) html += '<button class="btn wide" data-act="go-key">Add my USDA key</button>';
   }
   el.innerHTML = html;
+}
+
+// The most recent earlier day (within a week) that has this meal logged.
+function lastMeal(meal) {
+  const mealName = C.MEALS.find(m => m.k === meal).label.toLowerCase();
+  for (let i = 1; i <= 7; i++) {
+    const k = C.addDays(ui.day, -i);
+    const list = (S.days[k] || []).filter(e => e.meal === meal);
+    if (!list.length) continue;
+    const when = i === 1 ? (ui.day === C.dateKey() ? 'yesterday' : 'the day before') : C.parseKey(k).toLocaleDateString('en-US', { weekday: 'long' });
+    return { k, list, label: `${when}’s ${mealName}` };
+  }
+  return null;
+}
+function copyMeal() {
+  const r = lastMeal(search.meal);
+  if (!r) return;
+  const now = new Date().toISOString();
+  const added = r.list.map(e => ({ ...e, id: C.uid() }));
+  (S.days[ui.day] ||= []).push(...added);
+  for (const e of added) if (S.foods[e.foodId]) S.foods[e.foodId] = { ...S.foods[e.foodId], uses: (S.foods[e.foodId].uses || 0) + 1, last: now };
+  commit(); closeSheet(); ui.tab = 'today'; render();
+  const ids = new Set(added.map(e => e.id)), day = ui.day;
+  toast(`Added ${r.label}`, () => {
+    S.days[day] = (S.days[day] || []).filter(e => !ids.has(e.id));
+    if (!S.days[day].length) delete S.days[day];
+    commit(); render();
+  });
 }
 
 // --- amount picker ---
@@ -546,12 +583,12 @@ function paintRecipe() {
   if (!d.items.length) notes.push('Add each ingredient with the amount the whole recipe uses.');
   $('#r-note').textContent = notes.join(' ');
   list.innerHTML = d.items.map((it, i) => {
-    if (it.foodId) return `<li><button class="entry" data-item="${i}">
+    if (it.foodId) return `<li class="sw" data-swipe="item:${it.id}"><button class="entry" data-item="${i}">
       <span class="e-name">${esc(it.name)}<small${it.check ? ' class="warn"' : ''}>${esc(portionText(it))}${it.check ? ` · check: “${esc(it.raw)}”` : ''}</small></span>
-      <span class="e-k">${commas(it.n.kcal || 0)}</span></button></li>`;
-    return `<li><button class="entry todo" data-item="${i}">
+      <span class="e-k">${commas(it.n.kcal || 0)}</span></button><button class="sw-del" tabindex="-1">Remove</button></li>`;
+    return `<li class="sw" data-swipe="item:${it.id}"><button class="entry todo" data-item="${i}">
       <span class="e-name">${esc(it.raw)}<small${it.skip ? '' : ' class="warn"'}>${it.matching ? 'Finding a match…' : it.skip ? 'Not counted (no amount). Tap to add it.' : 'Tap to pick the food'}</small></span>
-      <span class="e-k">–</span></button></li>`;
+      <span class="e-k">–</span></button><button class="sw-del" tabindex="-1">Remove</button></li>`;
   }).join('');
   $('#r-save').disabled = !(d.name.trim() && d.items.some(i => i.foodId));
 }
@@ -852,6 +889,10 @@ document.addEventListener('click', e => {
   const act = t.closest('[data-act]');
   const a = act && act.dataset.act;
   if (a === 'close') return closeSheet();
+  if (a === 'undo') { const f = undoFn; undoFn = null; $('#toast').classList.remove('show'); if (f) f(); return; }
+  if (a === 'copy-meal') return copyMeal();
+  const del = t.closest('.sw-del');
+  if (del) return swipeRemove(del.closest('[data-swipe]'));
   if (a === 'day-prev') { ui.day = C.addDays(ui.day, -1); return render(); }
   if (a === 'day-next') { ui.day = C.addDays(ui.day, 1); return render(); }
   if (a === 'day-today') { ui.day = C.dateKey(); return render(); }
@@ -902,6 +943,78 @@ document.addEventListener('input', e => {
   S.settings[k] = k === 'usdaKey' ? v : (C.num(v) > 0 ? Math.round(C.num(v)) : (k === 'kcal' ? S.settings.kcal : null));
   commit();
 });
+
+// Swipe a row left to show Remove; swipe far to remove at once. Every removal can be undone.
+const SW_OPEN = 88;
+let sw = null, swOpen = null, swallowClick = false;
+const rowOf = li => li.firstElementChild;
+function swSet(li, x, animate) {
+  const r = rowOf(li);
+  r.style.transition = animate ? 'transform .2s ease' : 'none';
+  r.style.transform = x ? `translateX(${x}px)` : '';
+  if (x) li.classList.add('swiping');
+  else setTimeout(() => { if (!r.style.transform) li.classList.remove('swiping'); }, animate ? 200 : 0);
+}
+function swClose() { if (swOpen) { swSet(swOpen, 0, true); swOpen = null; } }
+document.addEventListener('pointerdown', e => {
+  const li = e.target.closest('[data-swipe]');
+  if (swOpen && li !== swOpen) swClose();
+  if (!li || e.target.closest('.sw-del') || e.pointerType === 'mouse' && e.button !== 0) return;
+  sw = { li, x0: e.clientX, y0: e.clientY, dx: 0, on: false, base: li === swOpen ? -SW_OPEN : 0 };
+});
+document.addEventListener('pointermove', e => {
+  if (!sw) return;
+  const dx = e.clientX - sw.x0, dy = e.clientY - sw.y0;
+  if (!sw.on) {
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.3) sw.on = true;
+    else if (Math.abs(dy) > 10) { sw = null; return; }
+    else return;
+  }
+  sw.dx = dx;
+  swSet(sw.li, Math.min(0, sw.base + dx), false);
+});
+document.addEventListener('pointerup', () => {
+  if (!sw) return;
+  const { li, on, base, dx } = sw;
+  sw = null;
+  if (!on) return;
+  swallowClick = true; setTimeout(() => { swallowClick = false; }, 50);
+  const x = base + dx, w = li.offsetWidth;
+  if (x < -w * 0.55) { swSet(li, -w, true); setTimeout(() => swipeRemove(li), 180); swOpen = null; }
+  else if (x < -SW_OPEN / 2) { swSet(li, -SW_OPEN, true); swOpen = li; }
+  else { swSet(li, 0, true); if (swOpen === li) swOpen = null; }
+});
+document.addEventListener('pointercancel', () => { if (sw && sw.on) swSet(sw.li, sw.base, true); sw = null; });
+// A swipe ends with a click on the row; don't let it open the row.
+document.addEventListener('click', e => { if (swallowClick) { e.stopPropagation(); e.preventDefault(); swallowClick = false; } }, true);
+
+function swipeRemove(li) {
+  if (!li) return;
+  swOpen = null;
+  const [kind, id] = li.dataset.swipe.split(':');
+  if (kind === 'entry') {
+    const day = ui.day, list = S.days[day] || [], i = list.findIndex(x => x.id === id);
+    if (i < 0) return render();
+    const [gone] = list.splice(i, 1);
+    if (!list.length) delete S.days[day];
+    commit(); render();
+    toast(`Removed ${gone.name}`, () => { const l = (S.days[day] ||= []); l.splice(Math.min(i, l.length), 0, gone); commit(); render(); });
+  } else if (kind === 'weight') {
+    const i = S.weights.findIndex(x => x.id === id);
+    if (i < 0) return render();
+    const [gone] = S.weights.splice(i, 1);
+    commit(); render();
+    toast('Weigh-in removed', () => { S.weights.push(gone); S.weights.sort((a, b) => a.date.localeCompare(b.date)); commit(); render(); });
+  } else if (kind === 'item') {
+    const d = S.draft;
+    if (!d) return;
+    const i = d.items.findIndex(x => x.id === id);
+    if (i < 0) return paintRecipe();
+    const [gone] = d.items.splice(i, 1);
+    commit(); paintRecipe();
+    toast(`Removed ${gone.foodId ? gone.name : gone.raw}`, () => { if (S.draft !== d) return; d.items.splice(Math.min(i, d.items.length), 0, gone); commit(); paintRecipe(); });
+  }
+}
 
 // Hold-to-confirm for anything that removes data.
 let holdTimer = 0, holdBtn = null;

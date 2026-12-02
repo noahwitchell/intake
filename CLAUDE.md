@@ -22,6 +22,7 @@
   often a variant: egg white, ghee).
 - Barcodes (js/scanner.js): native BarcodeDetector if present, else vendored barcode-detector 3.2.3 +
   zxing-wasm 3.1.6 reader in vendor/ (wasm served locally, never from a CDN).
-- Removing data = hold to confirm. Controls keep their size and place.
+- Removing data: swipe a row left (Remove button, or a long swipe) with a 5 s Undo toast; hold to confirm inside sheets.
+  Whole foods, recipes and restores stay hold-only. Controls keep their size and place.
 - Dark only. Fonts Fraunces (display) + Figtree (text) in fonts/.
 - Verify at phone size (390×844). Bump CACHE in sw.js when shipping.
