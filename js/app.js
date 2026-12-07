@@ -61,11 +61,18 @@ function render() {
   </nav>`;
 }
 
-function bar(v, goal, cls) {
+function bar(v, goal, cls, color) {
   const p = goal ? Math.min(100, (v / goal) * 100) : 0;
-  return `<div class="bar ${cls}"><i style="width:${p}%"></i></div>`;
+  return `<div class="bar ${cls}"><i style="width:${p}%${color ? ';background:' + color : ''}"></i></div>`;
 }
 
+// Over the goal the big number warms up: white, yellow by 100 over, red from 200 over.
+function overColor(over) {
+  const stops = [[0, [243, 240, 230]], [100, [242, 193, 78]], [200, [255, 107, 91]]];
+  const v = Math.min(200, Math.max(0, over));
+  const i = v <= 100 ? 0 : 1, [a, ca] = stops[i], [b, cb] = stops[i + 1], t = (v - a) / (b - a);
+  return `rgb(${ca.map((c, k) => Math.round(c + (cb[k] - c) * t)).join(',')})`;
+}
 function viewToday() {
   const entries = S.days[ui.day] || [];
   const t = C.dayTotals(entries);
@@ -90,10 +97,10 @@ function viewToday() {
   </header>
   <section class="card summary" data-act="breakdown">
     <div class="kcal-row">
-      <div><div class="big">${commas(Math.abs(left))}</div><div class="cap">${left >= 0 ? 'calories left' : 'calories over'}</div></div>
+      <div><div class="big"${left < 0 ? ` style="color:${overColor(-left)}"` : ''}>${left < 0 ? '−' : ''}${commas(Math.abs(left))}</div><div class="cap"${left < 0 ? ` style="color:${overColor(-left)}"` : ''}>${left >= 0 ? 'calories left' : 'calories over'}</div></div>
       <div class="kcal-side"><b>${commas(eaten)}</b> eaten<br><span>of ${commas(goal)}</span></div>
     </div>
-    ${bar(eaten, goal, 'kcal' + (left < 0 ? ' over' : ''))}
+    ${bar(eaten, goal, 'kcal' + (left < 0 ? ' over' : ''), left < 0 ? overColor(-left) : '')}
     <div class="macros">${macro('protein', 'p')}${macro('carbs', 'c')}${macro('fat', 'f')}</div>
     <div class="more-link">Full breakdown ›</div>
   </section>
@@ -427,8 +434,10 @@ function paintResults() {
     <span class="e-name">Same as ${esc(rep.label)}<small>${esc(rep.list.map(e => e.name).join(', '))}</small></span>
     <span class="e-k">${commas(C.dayTotals(rep.list).kcal || 0)}<small>${rep.list.length} item${rep.list.length === 1 ? '' : 's'}</small></span>
   </button></li></ul>`;
-  if (!q) html += mine.length ? section('Recent', mine) : `<p class="res-note">Search for a food, or scan a barcode. Anything you log is saved here for next time.${S.settings.usdaKey ? '' : ' Online search needs your free USDA key (Settings).'}</p>`;
-  else {
+  if (!q) {
+    const all = Object.keys(S.foods).length;
+    html += mine.length ? section('Recent', mine.slice(0, 10)) + (all > 10 ? `<p class="res-note">Search to find any of your ${all} saved foods.</p>` : '') : `<p class="res-note">Search for a food, or scan a barcode. Anything you log is saved here for next time.${S.settings.usdaKey ? '' : ' Online search needs your free USDA key (Settings).'}</p>`;
+  } else {
     if (mine.length) html += section('My foods', mine);
     const online = (list, err) => (err ? err : list == null ? (search.loading ? 'Searching…' : '') : list.length ? '' : 'Nothing found');
     // USDA generic results are per 100 g, so they show the 100 g figure.
